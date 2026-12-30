@@ -16,10 +16,18 @@ pub enum Target {
     Service(String),
     Window(String),
     SecurityTool(String, Option<String>),
+    Calendar(Option<String>),
+    Mail(MailAction),
     FillQuery(String),
     Plugin(String, String, plugins::Action),
     /// An action a Nyx app offers through Nyx AI Core's shared registry.
     Shared(String),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MailAction {
+    Open,
+    Compose(Option<String>),
+    Folder(String),
 }
 #[derive(Clone, Debug)]
 pub struct Candidate {
@@ -382,6 +390,8 @@ impl Provider for Help {
             ("win ", "win [query]", "Switch to an open window", "window focus hyprland"),
             ("cb ", "cb [query]", "Search clipboard history", "clipboard copy paste"),
             ("pw ", "pw [query]", "Search saved passwords", "passwords vault"),
+            ("cal ", "cal [query]", "View agenda or search OmaCal events", "calendar omacal meeting"),
+            ("mail ", "mail [query|email]", "Compose email or jump to unread Sealwax folders", "email sealwax inbox"),
             (
                 "revshell 10.10.14.1 4444",
                 "revshell [ip] [port]",
@@ -422,6 +432,279 @@ impl Provider for Help {
     }
 }
 
+pub struct Calendar;
+
+fn omacal_bin() -> String {
+    if let Some(home) = std::env::var_os("HOME") {
+        let local = std::path::PathBuf::from(home).join(".local/bin/omacal");
+        if local.is_file() {
+            return local.display().to_string();
+        }
+    }
+    "omacal".to_string()
+}
+
+fn valid_http_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn valid_mail_folder(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn valid_email_addr(addr: &str) -> bool {
+    let Some((local, domain)) = addr.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !domain.contains('@')
+        && addr.len() <= 254
+        && addr.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-@".contains(&b))
+}
+
+fn extract_meeting_url(event: &serde_json::Value) -> Option<String> {
+    for key in ["meeting_url", "meetingUrl", "conference_url", "conferenceUrl", "hangoutLink", "url", "location"] {
+        if let Some(s) = event.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if valid_http_url(trimmed) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_omacal_events(raw: &[u8]) -> Vec<serde_json::Value> {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return vec![];
+    };
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        return vec![];
+    }
+    if let Some(arr) = val.as_array() {
+        return arr.clone();
+    }
+    for key in ["events", "agenda", "results", "items"] {
+        if let Some(arr) = val.get(key).and_then(|v| v.as_array()) {
+            return arr.clone();
+        }
+        if let Some(arr) = val.get("data").and_then(|d| d.get(key)).and_then(|v| v.as_array()) {
+            return arr.clone();
+        }
+    }
+    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+        return arr.clone();
+    }
+    vec![]
+}
+
+impl Provider for Calendar {
+    fn id(&self) -> &str {
+        "calendar"
+    }
+    fn discover(&mut self, ctx: &SearchContext<'_>) -> Result<Vec<Candidate>> {
+        let q = ctx.query.trim();
+        let lower = q.to_ascii_lowercase();
+        let term = if lower == "cal" {
+            ""
+        } else if let Some(rest) = lower.strip_prefix("cal ") {
+            q[q.len() - rest.len()..].trim()
+        } else {
+            return Ok(vec![]);
+        };
+        let mut out = Vec::new();
+        let mut cmd = std::process::Command::new(omacal_bin());
+        if term.is_empty() {
+            cmd.args(["agenda", "--json"]);
+        } else {
+            cmd.args(["search", term, "--json"]);
+        }
+        if let Ok(raw) = crate::process::capture_cancel(
+            cmd,
+            vec![],
+            std::time::Duration::from_millis(1500),
+            256 * 1024,
+            ctx.cancelled,
+        ) {
+            for (i, ev) in parse_omacal_events(&raw).into_iter().take(12).enumerate() {
+                let title = ev
+                    .get("title")
+                    .or_else(|| ev.get("summary"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Untitled event");
+                let start = ev
+                    .get("start")
+                    .or_else(|| ev.get("start_time"))
+                    .or_else(|| ev.get("startTime"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let cal_name = ev
+                    .get("calendar")
+                    .or_else(|| ev.get("calendar_name"))
+                    .or_else(|| ev.get("calendarName"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let meeting = extract_meeting_url(&ev);
+                let mut parts = Vec::new();
+                if !start.is_empty() {
+                    parts.push(start.to_string());
+                }
+                if !cal_name.is_empty() {
+                    parts.push(cal_name.to_string());
+                }
+                if meeting.is_some() {
+                    parts.push("Join meeting".to_string());
+                }
+                let subtitle = if parts.is_empty() { "OmaCal event".into() } else { parts.join(" · ") };
+                let id = ev.get("id").and_then(|v| v.as_str()).map(|s| format!("cal:{s}")).unwrap_or_else(|| format!("cal:{i}"));
+                out.push(Candidate {
+                    id,
+                    title: title.to_string(),
+                    subtitle,
+                    keywords: format!("cal omacal {title}"),
+                    target: Target::Calendar(meeting),
+                });
+            }
+        }
+        out.push(Candidate {
+            id: "cal:open".into(),
+            title: "Open OmaCal".into(),
+            subtitle: if term.is_empty() {
+                "Launch OmaCal calendar".into()
+            } else {
+                format!("Open OmaCal (searched \"{term}\")")
+            },
+            keywords: "cal omacal calendar".into(),
+            target: Target::Calendar(None),
+        });
+        Ok(out)
+    }
+}
+
+pub struct Mail;
+
+fn sealwax_unread_path() -> Option<std::path::PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let base = std::path::PathBuf::from(runtime);
+    let native = base.join("sealwax/unread.json");
+    if native.is_file() {
+        return Some(native);
+    }
+    let flatpak = base.join("app/io.github.pixdevsapps.Sealwax/unread.json");
+    if flatpak.is_file() {
+        return Some(flatpak);
+    }
+    None
+}
+
+fn parse_sealwax_unread(raw: &str) -> Vec<(String, String, u64)> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return vec![];
+    };
+    if val.get("version").and_then(|v| v.as_u64()) != Some(1) {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    let Some(accounts) = val.get("accounts").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for acc in accounts {
+        let acc_name = acc.get("name").and_then(|v| v.as_str()).unwrap_or("Account");
+        let Some(folders) = acc.get("folders").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for f in folders {
+            let unread = f.get("unread").and_then(|v| v.as_u64()).unwrap_or(0);
+            if unread == 0 {
+                continue;
+            }
+            let key = f.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            if !valid_mail_folder(key) {
+                continue;
+            }
+            let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("Inbox");
+            let parent = f.get("parent").and_then(|v| v.as_str()).unwrap_or("");
+            let label = if parent.is_empty() {
+                format!("{acc_name} · {name}")
+            } else {
+                format!("{acc_name} · {parent}/{name}")
+            };
+            out.push((key.to_string(), label, unread));
+        }
+    }
+    out
+}
+
+impl Provider for Mail {
+    fn id(&self) -> &str {
+        "mail"
+    }
+    fn discover(&mut self, ctx: &SearchContext<'_>) -> Result<Vec<Candidate>> {
+        let q = ctx.query.trim();
+        let lower = q.to_ascii_lowercase();
+        let term = if lower == "mail" {
+            ""
+        } else if let Some(rest) = lower.strip_prefix("mail ") {
+            q[q.len() - rest.len()..].trim()
+        } else {
+            return Ok(vec![]);
+        };
+        let filter = term.to_ascii_lowercase();
+        let mut out = Vec::new();
+        if valid_email_addr(term) {
+            out.push(Candidate {
+                id: format!("mail:compose:{term}"),
+                title: format!("Compose to {term}"),
+                subtitle: "New email in Sealwax".into(),
+                keywords: format!("mail sealwax compose {term}"),
+                target: Target::Mail(MailAction::Compose(Some(term.to_string()))),
+            });
+        }
+        if let Some(path) = sealwax_unread_path()
+            && let Ok(raw) = std::fs::read_to_string(path)
+        {
+            for (key, label, unread) in parse_sealwax_unread(&raw) {
+                if filter.is_empty() || label.to_ascii_lowercase().contains(&filter) {
+                    out.push(Candidate {
+                        id: format!("mail:folder:{key}"),
+                        title: label,
+                        subtitle: if unread == 1 {
+                            "1 unread message · Sealwax".into()
+                        } else {
+                            format!("{unread} unread messages · Sealwax")
+                        },
+                        keywords: "mail sealwax unread folder".into(),
+                        target: Target::Mail(MailAction::Folder(key)),
+                    });
+                }
+            }
+        }
+        out.push(Candidate {
+            id: "mail:compose".into(),
+            title: "Compose new email".into(),
+            subtitle: "Open Sealwax composer".into(),
+            keywords: "mail sealwax compose new".into(),
+            target: Target::Mail(MailAction::Compose(None)),
+        });
+        out.push(Candidate {
+            id: "mail:all-inboxes".into(),
+            title: "Open All Inboxes".into(),
+            subtitle: "Open Sealwax".into(),
+            keywords: "mail sealwax inbox".into(),
+            target: Target::Mail(MailAction::Folder("all-inboxes".into())),
+        });
+        Ok(out)
+    }
+}
+
 pub fn actions(target: &Target) -> Vec<ContextAction> {
     let entries: &[(&str, &str)] = match target {
         Target::File(_) => &[("open", "Open"), ("reveal", "Reveal in Files"), ("copy-path", "Copy path")],
@@ -430,6 +713,10 @@ pub fn actions(target: &Target) -> Vec<ContextAction> {
         Target::Service(_) => &[("details", "View status")],
         Target::Window(_) => &[("focus", "Focus window")],
         Target::SecurityTool(_, _) => &[("launch", "Launch tool")],
+        Target::Calendar(Some(_)) => &[("open", "Join meeting")],
+        Target::Calendar(None) => &[("open", "Open OmaCal")],
+        Target::Mail(MailAction::Compose(_)) => &[("open", "Compose")],
+        Target::Mail(_) => &[("open", "Open in Sealwax")],
         Target::FillQuery(_) => &[("fill", "Use command")],
         Target::Plugin(_, _, _) => &[("open", "Open")],
         _ => &[],
@@ -483,6 +770,33 @@ pub fn resolve(paths: &Paths, target: &Target, action: &str) -> Result<Effect> {
                 bail!("Invalid security tool name");
             }
             Ok(Effect::Command(vec!["/usr/local/lib/nyx/nyx-sec-launch".into(), name.clone()], false))
+        }
+        Target::Calendar(Some(url)) if action == "open" || action == "execute" => {
+            if !valid_http_url(url) {
+                bail!("Invalid meeting URL");
+            }
+            Ok(Effect::Command(vec!["xdg-open".into(), url.clone()], false))
+        }
+        Target::Calendar(None) if action == "open" || action == "execute" => {
+            Ok(Effect::Command(vec![omacal_bin()], false))
+        }
+        Target::Mail(MailAction::Open) if action == "open" || action == "execute" => {
+            Ok(Effect::Command(vec!["sealwax".into()], false))
+        }
+        Target::Mail(MailAction::Compose(None)) if action == "open" || action == "execute" => {
+            Ok(Effect::Command(vec!["sealwax".into(), "--compose".into()], false))
+        }
+        Target::Mail(MailAction::Compose(Some(addr))) if action == "open" || action == "execute" => {
+            if !valid_email_addr(addr) {
+                bail!("Invalid email address");
+            }
+            Ok(Effect::Command(vec!["sealwax".into(), format!("mailto:{addr}")], false))
+        }
+        Target::Mail(MailAction::Folder(key)) if action == "open" || action == "execute" => {
+            if !valid_mail_folder(key) {
+                bail!("Invalid mail folder key");
+            }
+            Ok(Effect::Command(vec!["sealwax".into(), "--folder".into(), key.clone()], false))
         }
         Target::Plugin(id, result_id, _) if action.starts_with("context:") => {
             Ok(Effect::Plugin(plugins::contextual_activate(paths, id, result_id, &action[8..])?))
@@ -665,10 +979,10 @@ mod shared_tests {
         let config = Config::default();
         let never = || false;
         let all_q = Help.discover(&SearchContext { paths: &paths, config: &config, query: "?", cancelled: &never }).unwrap();
-        assert_eq!(all_q.len(), 18);
+        assert_eq!(all_q.len(), 20);
         let all_help =
             Help.discover(&SearchContext { paths: &paths, config: &config, query: "help", cancelled: &never }).unwrap();
-        assert_eq!(all_help.len(), 18);
+        assert_eq!(all_help.len(), 20);
         let filtered =
             Help.discover(&SearchContext { paths: &paths, config: &config, query: "? cidr", cancelled: &never }).unwrap();
         assert_eq!(filtered.len(), 1);
@@ -676,5 +990,32 @@ mod shared_tests {
         let none =
             Help.discover(&SearchContext { paths: &paths, config: &config, query: "firefox", cancelled: &never }).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn calendar_and_mail_validation_and_parsing() {
+        let paths = Paths::discover();
+        match resolve(&paths, &Target::Calendar(Some("https://meet.example.com/abc".into())), "open").unwrap() {
+            Effect::Command(argv, false) => assert_eq!(argv, vec!["xdg-open", "https://meet.example.com/abc"]),
+            other => panic!("unexpected effect: {other:?}"),
+        }
+        assert!(resolve(&paths, &Target::Calendar(Some("javascript:alert(1)".into())), "open").is_err());
+
+        match resolve(&paths, &Target::Mail(MailAction::Compose(Some("alice@example.com".into()))), "open").unwrap() {
+            Effect::Command(argv, false) => assert_eq!(argv, vec!["sealwax", "mailto:alice@example.com"]),
+            other => panic!("unexpected effect: {other:?}"),
+        }
+        assert!(resolve(&paths, &Target::Mail(MailAction::Compose(Some("bad addr".into()))), "open").is_err());
+        match resolve(&paths, &Target::Mail(MailAction::Folder("folder-42".into())), "open").unwrap() {
+            Effect::Command(argv, false) => assert_eq!(argv, vec!["sealwax", "--folder", "folder-42"]),
+            other => panic!("unexpected effect: {other:?}"),
+        }
+        assert!(resolve(&paths, &Target::Mail(MailAction::Folder("../etc".into())), "open").is_err());
+
+        let sample = r#"{"version":1,"pid":42,"unread":5,"accounts":[{"name":"Work","unread":5,"folders":[{"key":"folder-3","name":"Inbox","parent":"","unread":3},{"key":"folder-9","name":"Alerts","parent":"Inbox","unread":2},{"key":"folder-0","name":"Empty","parent":"","unread":0}]}]}"#;
+        let parsed = parse_sealwax_unread(sample);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], ("folder-3".into(), "Work · Inbox".into(), 3));
+        assert_eq!(parsed[1], ("folder-9".into(), "Work · Inbox/Alerts".into(), 2));
     }
 }

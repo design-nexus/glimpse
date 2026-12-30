@@ -106,6 +106,8 @@ impl Row {
             // Typed as a command, it comes first; matched by the app's name or a word, after files.
             Item::Command(c) if c.explicit => (0, "Commands"),
             Item::Provider(Target::FillQuery(_)) => (0, "Commands"),
+            Item::Provider(Target::Calendar(_)) => (0, "Calendar"),
+            Item::Provider(Target::Mail(_)) => (0, "Mail"),
             Item::Ask(_) => (0, "Commands"),
             Item::Command(_) | Item::Provider(Target::Shared(_)) => (3, "Commands"),
             Item::System(_) | Item::Provider(_) => (3, "System"),
@@ -134,6 +136,10 @@ impl Row {
             Item::Copy(_) => vec![(enter, "Copy")],
             Item::System("lock") => vec![(enter, "Lock")],
             Item::Provider(Target::FillQuery(_)) => vec![(enter, "Use")],
+            Item::Provider(Target::Calendar(Some(_))) => vec![(enter, "Join")],
+            Item::Provider(Target::Calendar(None)) => vec![(enter, "Open")],
+            Item::Provider(Target::Mail(providers::MailAction::Compose(_))) => vec![(enter, "Compose")],
+            Item::Provider(Target::Mail(_)) => vec![(enter, "Open")],
             Item::Provider(Target::Plugin(_, _, plugins::Action::Copy { .. })) => vec![(enter, "Copy")],
             Item::Provider(Target::Plugin(..)) => vec![(enter, "Open")],
             Item::System(_) | Item::Provider(_) => vec![(enter, "Run")],
@@ -209,6 +215,8 @@ fn provider_row(c: providers::Candidate) -> Row {
         Target::Window(_) => ("window", "preferences-system-windows-symbolic".to_string()),
         Target::SecurityTool(_, Some(did)) => ("security", app_icon(did)),
         Target::SecurityTool(_, None) => ("security", "utilities-terminal-symbolic".to_string()),
+        Target::Calendar(_) => ("calendar", "x-office-calendar-symbolic".to_string()),
+        Target::Mail(_) => ("mail", "mail-unread-symbolic".to_string()),
         Target::FillQuery(_) => ("help", "help-about-symbolic".to_string()),
         Target::Plugin(..) => ("plugin", "application-x-addon-symbolic".to_string()),
         Target::Shared(_) => ("action", "system-run-symbolic".to_string()),
@@ -545,6 +553,12 @@ impl Engine {
         let ctx = SearchContext { paths: p, config: &c, query: q, cancelled };
         let mut rows = command_rows(&self.commands, true, q);
         rows.extend(self.slow.search(&ctx, &profile).0.into_iter().take(30).map(|(_, c)| provider_row(c)));
+        if let Ok(hits) = providers::Provider::discover(&mut providers::Mail, &ctx) {
+            rows.extend(hits.into_iter().map(provider_row));
+        }
+        if let Ok(hits) = providers::Provider::discover(&mut providers::Calendar, &ctx) {
+            rows.extend(hits.into_iter().map(provider_row));
+        }
         if let Ok(hits) = providers::Provider::discover(&mut self.extensions, &ctx) {
             rows.extend(hits.into_iter().map(provider_row));
         }
@@ -715,6 +729,24 @@ pub fn activate(p: &Paths, row: &Row, confirmed: bool, reveal: bool) -> Result<D
         Item::Provider(Target::SecurityTool(name, desktop_id)) => {
             let providers::Effect::Command(argv, _) =
                 providers::resolve(p, &Target::SecurityTool(name.clone(), desktop_id.clone()), "launch")?
+            else {
+                bail!("Unsupported command");
+            };
+            Command::new(&argv[0]).args(&argv[1..]).spawn()?;
+            Ok(Done::Closed)
+        }
+        Item::Provider(Target::Calendar(url)) => {
+            let providers::Effect::Command(argv, _) =
+                providers::resolve(p, &Target::Calendar(url.clone()), "open")?
+            else {
+                bail!("Unsupported command");
+            };
+            Command::new(&argv[0]).args(&argv[1..]).spawn()?;
+            Ok(Done::Closed)
+        }
+        Item::Provider(Target::Mail(action)) => {
+            let providers::Effect::Command(argv, _) =
+                providers::resolve(p, &Target::Mail(action.clone()), "open")?
             else {
                 bail!("Unsupported command");
             };
@@ -913,6 +945,10 @@ fn panel_actions(p: &Paths, row: &Row) -> Vec<(String, String)> {
         Item::Provider(Target::Service(_)) => items[0].0 = "View status".into(),
         Item::Provider(Target::Window(_)) => items[0].0 = "Focus window".into(),
         Item::Provider(Target::SecurityTool(_, _)) => items[0].0 = "Launch tool".into(),
+        Item::Provider(Target::Calendar(Some(_))) => items[0].0 = "Join meeting".into(),
+        Item::Provider(Target::Calendar(None)) => items[0].0 = "Open OmaCal".into(),
+        Item::Provider(Target::Mail(providers::MailAction::Compose(_))) => items[0].0 = "Compose".into(),
+        Item::Provider(Target::Mail(_)) => items[0].0 = "Open in Sealwax".into(),
         Item::Provider(Target::FillQuery(_)) => items[0].0 = "Use command".into(),
         Item::System(_) | Item::Provider(Target::Omarchy(_) | Target::Shared(_) | Target::System(_)) => {
             items[0].0 = "Execute".into()

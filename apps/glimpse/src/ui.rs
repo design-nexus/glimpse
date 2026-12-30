@@ -63,6 +63,8 @@ impl ResultRow {
             Action::Copy(_) => (2, "Utilities"),
             Action::Command(providers::Target::Window(_)) => (0, "Windows"),
             Action::Command(providers::Target::SecurityTool(_, _)) => (0, "Security Tools"),
+            Action::Command(providers::Target::Calendar(_)) => (0, "Calendar"),
+            Action::Command(providers::Target::Mail(_)) => (0, "Mail"),
             Action::Command(providers::Target::FillQuery(_)) => (0, "Commands"),
             Action::System(_) | Action::Command(_) => (3, "System"),
             Action::Plugin(_, _, _) => (4, "Plugins"),
@@ -80,6 +82,10 @@ impl ResultRow {
             Action::Command(providers::Target::Service(id)) => format!("service:{id}"),
             Action::Command(providers::Target::Window(addr)) => format!("win:{addr}"),
             Action::Command(providers::Target::SecurityTool(name, _)) => format!("sec:{name}"),
+            Action::Command(providers::Target::Calendar(url)) => {
+                format!("cal:{}", url.as_deref().unwrap_or("open"))
+            }
+            Action::Command(providers::Target::Mail(action)) => format!("mail:{action:?}"),
             Action::Command(providers::Target::FillQuery(prefix)) => format!("help:{prefix}"),
             Action::Command(providers::Target::Shared(id)) => format!("action:{id}"),
             Action::Command(_) => String::new(),
@@ -452,6 +458,18 @@ pub fn present(app: &gtk::Application, toggle: bool, query: Option<&str>) {
                 eprintln!("Glimpse provider diagnostics: {}", errors.join("; "));
             }
 
+            if let Ok(hits) = providers::Provider::discover(
+                &mut providers::Mail,
+                &providers::SearchContext { paths: &p, config: &c, query: q, cancelled: &cancelled },
+            ) {
+                enrich.extend(hits.into_iter().map(provider_row));
+            }
+            if let Ok(hits) = providers::Provider::discover(
+                &mut providers::Calendar,
+                &providers::SearchContext { paths: &p, config: &c, query: q, cancelled: &cancelled },
+            ) {
+                enrich.extend(hits.into_iter().map(provider_row));
+            }
             if let Ok(hits) = providers::Provider::discover(
                 &mut extensions,
                 &providers::SearchContext { paths: &p, config: &c, query: q, cancelled: &cancelled },
@@ -1424,6 +1442,12 @@ fn action_icon(action: &Action) -> gio::Icon {
         Action::Command(providers::Target::Window(_)) => {
             Some(gio::ThemedIcon::new("preferences-system-windows-symbolic").upcast())
         }
+        Action::Command(providers::Target::Calendar(_)) => {
+            Some(gio::ThemedIcon::new("x-office-calendar-symbolic").upcast())
+        }
+        Action::Command(providers::Target::Mail(_)) => {
+            Some(gio::ThemedIcon::new("mail-unread-symbolic").upcast())
+        }
         Action::Command(providers::Target::FillQuery(_)) => {
             Some(gio::ThemedIcon::new("help-about-symbolic").upcast())
         }
@@ -1467,6 +1491,10 @@ fn set_hints(hints: &gtk::Box, action: Option<&Action>) {
         Some(Action::App(_)) => vec![(enter, "Launch")],
         Some(Action::Copy(_)) => vec![(enter, "Copy")],
         Some(Action::System("lock")) => vec![(enter, "Lock")],
+        Some(Action::Command(providers::Target::Calendar(Some(_)))) => vec![(enter, "Join")],
+        Some(Action::Command(providers::Target::Calendar(None))) => vec![(enter, "Open")],
+        Some(Action::Command(providers::Target::Mail(providers::MailAction::Compose(_)))) => vec![(enter, "Compose")],
+        Some(Action::Command(providers::Target::Mail(_))) => vec![(enter, "Open")],
         Some(Action::Command(providers::Target::FillQuery(_))) => vec![(enter, "Use")],
         Some(Action::System(_)) | Some(Action::Command(_)) => vec![(enter, "Run")],
         Some(Action::Plugin(_, _, plugins::Action::Copy { .. })) => vec![(enter, "Copy")],
@@ -2492,6 +2520,22 @@ fn dispatch_command(
                 providers::Target::SecurityTool(name, desktop_id) => {
                     let providers::Effect::Command(argv, confirm) =
                         providers::resolve(&Paths::discover(), &providers::Target::SecurityTool(name, desktop_id), "launch")?
+                    else {
+                        unreachable!()
+                    };
+                    Ok((argv, confirm, String::new()))
+                }
+                providers::Target::Calendar(url) => {
+                    let providers::Effect::Command(argv, confirm) =
+                        providers::resolve(&Paths::discover(), &providers::Target::Calendar(url), "open")?
+                    else {
+                        unreachable!()
+                    };
+                    Ok((argv, confirm, String::new()))
+                }
+                providers::Target::Mail(action) => {
+                    let providers::Effect::Command(argv, confirm) =
+                        providers::resolve(&Paths::discover(), &providers::Target::Mail(action), "open")?
                     else {
                         unreachable!()
                     };
