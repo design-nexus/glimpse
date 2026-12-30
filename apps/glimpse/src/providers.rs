@@ -15,7 +15,7 @@ pub enum Target {
     Omarchy(String),
     Service(String),
     Window(String),
-    SecurityTool(String),
+    SecurityTool(String, Option<String>),
     Plugin(String, String, plugins::Action),
     /// An action a Nyx app offers through Nyx AI Core's shared registry.
     Shared(String),
@@ -318,6 +318,23 @@ impl Provider for SecurityTools {
                 if !valid_sec_tool_name(name) {
                     return None;
                 }
+                let desktop_id = t
+                    .get("desktop_files")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_str())
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
+                let display_name = desktop_id
+                    .as_deref()
+                    .and_then(gio_unix::DesktopAppInfo::new)
+                    .map(|app| {
+                        use gio_unix::prelude::AppInfoExt;
+                        app.name().to_string()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| name.to_string());
                 let cats = t
                     .get("categories")
                     .and_then(|v| v.as_array())
@@ -332,10 +349,10 @@ impl Provider for SecurityTools {
                 };
                 Some(Candidate {
                     id: format!("sec:{name}"),
-                    title: name.to_string(),
+                    title: display_name.clone(),
                     subtitle,
-                    keywords: format!("sec {name} {cats} {desc}"),
-                    target: Target::SecurityTool(name.to_string()),
+                    keywords: format!("sec {display_name} {name} {cats} {desc}"),
+                    target: Target::SecurityTool(name.to_string(), desktop_id),
                 })
             })
             .collect())
@@ -349,7 +366,7 @@ pub fn actions(target: &Target) -> Vec<ContextAction> {
         Target::Omarchy(_) => &[("execute", "Execute"), ("details", "View details")],
         Target::Service(_) => &[("details", "View status")],
         Target::Window(_) => &[("focus", "Focus window")],
-        Target::SecurityTool(_) => &[("launch", "Launch tool")],
+        Target::SecurityTool(_, _) => &[("launch", "Launch tool")],
         Target::Plugin(_, _, _) => &[("open", "Open")],
         _ => &[],
     };
@@ -397,7 +414,7 @@ pub fn resolve(paths: &Paths, target: &Target, action: &str) -> Result<Effect> {
                 false,
             ))
         }
-        Target::SecurityTool(name) if action == "launch" || action == "execute" => {
+        Target::SecurityTool(name, _) if action == "launch" || action == "execute" => {
             if !valid_sec_tool_name(name) {
                 bail!("Invalid security tool name");
             }
@@ -569,12 +586,12 @@ mod shared_tests {
         assert!(valid_sec_tool_name("nmap"));
         assert!(!valid_sec_tool_name(""));
         assert!(!valid_sec_tool_name("nmap;id"));
-        match resolve(&paths, &Target::SecurityTool("nuclei".into()), "launch").unwrap() {
+        match resolve(&paths, &Target::SecurityTool("nuclei".into(), None), "launch").unwrap() {
             Effect::Command(argv, false) => {
                 assert_eq!(argv, vec!["/usr/local/lib/nyx/nyx-sec-launch", "nuclei"]);
             }
             other => panic!("unexpected effect: {other:?}"),
         }
-        assert!(resolve(&paths, &Target::SecurityTool("bad/name".into()), "launch").is_err());
+        assert!(resolve(&paths, &Target::SecurityTool("bad/name".into(), None), "launch").is_err());
     }
 }

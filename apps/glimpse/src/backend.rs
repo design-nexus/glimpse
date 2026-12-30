@@ -204,7 +204,8 @@ fn provider_row(c: providers::Candidate) -> Row {
         Target::Omarchy(_) => ("command", "system-run-symbolic".to_string()),
         Target::Service(_) => ("service", "system-run-symbolic".to_string()),
         Target::Window(_) => ("window", "preferences-system-windows-symbolic".to_string()),
-        Target::SecurityTool(_) => ("security", "security-high-symbolic".to_string()),
+        Target::SecurityTool(_, Some(did)) => ("security", app_icon(did)),
+        Target::SecurityTool(_, None) => ("security", "utilities-terminal-symbolic".to_string()),
         Target::Plugin(..) => ("plugin", "application-x-addon-symbolic".to_string()),
         Target::Shared(_) => ("action", "system-run-symbolic".to_string()),
     };
@@ -704,8 +705,9 @@ pub fn activate(p: &Paths, row: &Row, confirmed: bool, reveal: bool) -> Result<D
             Command::new(&argv[0]).args(&argv[1..]).spawn()?;
             Ok(Done::Closed)
         }
-        Item::Provider(Target::SecurityTool(name)) => {
-            let providers::Effect::Command(argv, _) = providers::resolve(p, &Target::SecurityTool(name.clone()), "launch")?
+        Item::Provider(Target::SecurityTool(name, desktop_id)) => {
+            let providers::Effect::Command(argv, _) =
+                providers::resolve(p, &Target::SecurityTool(name.clone(), desktop_id.clone()), "launch")?
             else {
                 bail!("Unsupported command");
             };
@@ -902,7 +904,7 @@ fn panel_actions(p: &Paths, row: &Row) -> Vec<(String, String)> {
         }
         Item::Provider(Target::Service(_)) => items[0].0 = "View status".into(),
         Item::Provider(Target::Window(_)) => items[0].0 = "Focus window".into(),
-        Item::Provider(Target::SecurityTool(_)) => items[0].0 = "Launch tool".into(),
+        Item::Provider(Target::SecurityTool(_, _)) => items[0].0 = "Launch tool".into(),
         Item::System(_) | Item::Provider(Target::Omarchy(_) | Target::Shared(_) | Target::System(_)) => {
             items[0].0 = "Execute".into()
         }

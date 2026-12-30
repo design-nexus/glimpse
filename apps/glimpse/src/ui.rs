@@ -62,7 +62,7 @@ impl ResultRow {
             Action::File(_, _) => (1, "Files"),
             Action::Copy(_) => (2, "Utilities"),
             Action::Command(providers::Target::Window(_)) => (0, "Windows"),
-            Action::Command(providers::Target::SecurityTool(_)) => (0, "Security Tools"),
+            Action::Command(providers::Target::SecurityTool(_, _)) => (0, "Security Tools"),
             Action::System(_) | Action::Command(_) => (3, "System"),
             Action::Plugin(_, _, _) => (4, "Plugins"),
             Action::Password(_) => (0, "Passwords"),
@@ -78,7 +78,7 @@ impl ResultRow {
             Action::Command(providers::Target::Omarchy(id)) => omarchy::result_id(id),
             Action::Command(providers::Target::Service(id)) => format!("service:{id}"),
             Action::Command(providers::Target::Window(addr)) => format!("win:{addr}"),
-            Action::Command(providers::Target::SecurityTool(name)) => format!("sec:{name}"),
+            Action::Command(providers::Target::SecurityTool(name, _)) => format!("sec:{name}"),
             Action::Command(providers::Target::Shared(id)) => format!("action:{id}"),
             Action::Command(_) => String::new(),
             Action::Plugin(id, hit, _) => format!("plugin:{id}:{hit}"),
@@ -1407,6 +1407,15 @@ fn action_icon(action: &Action) -> gio::Icon {
     let icon = match action {
         Action::App(id) => APPS.with(|apps| apps.borrow().get(id).and_then(|app| app.icon())),
         Action::File(path, _) => Some(gio::content_type_get_symbolic_icon(&content_type(path))),
+        Action::Command(providers::Target::SecurityTool(_, Some(did))) => APPS
+            .with(|apps| apps.borrow().get(did).and_then(|app| app.icon()))
+            .or_else(|| gio_unix::DesktopAppInfo::new(did).and_then(|app| app.icon())),
+        Action::Command(providers::Target::SecurityTool(_, None)) => {
+            Some(gio::ThemedIcon::new("utilities-terminal-symbolic").upcast())
+        }
+        Action::Command(providers::Target::Window(_)) => {
+            Some(gio::ThemedIcon::new("preferences-system-windows-symbolic").upcast())
+        }
         _ => None,
     };
     icon.unwrap_or_else(|| gio::ThemedIcon::new(symbolic_icon(action)).upcast())
@@ -2457,9 +2466,9 @@ fn dispatch_command(
                     };
                     Ok((argv, confirm, String::new()))
                 }
-                providers::Target::SecurityTool(name) => {
+                providers::Target::SecurityTool(name, desktop_id) => {
                     let providers::Effect::Command(argv, confirm) =
-                        providers::resolve(&Paths::discover(), &providers::Target::SecurityTool(name), "launch")?
+                        providers::resolve(&Paths::discover(), &providers::Target::SecurityTool(name, desktop_id), "launch")?
                     else {
                         unreachable!()
                     };
