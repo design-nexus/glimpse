@@ -1457,6 +1457,7 @@ fn set_hints(hints: &gtk::Box, action: Option<&Action>) {
         Some(Action::Copy(_)) => vec![(enter, "Copy")],
         Some(Action::System("lock")) => vec![(enter, "Lock")],
         Some(Action::System(_)) | Some(Action::Command(_)) => vec![(enter, "Run")],
+        Some(Action::Plugin(_, _, plugins::Action::Copy { .. })) => vec![(enter, "Copy")],
         Some(Action::Plugin(..)) => vec![(enter, "Open")],
         Some(Action::Password(p)) => p.hints(),
         Some(Action::Clipboard(c)) => c.hints(),

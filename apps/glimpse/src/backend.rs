@@ -132,6 +132,7 @@ impl Row {
             },
             Item::Copy(_) => vec![(enter, "Copy")],
             Item::System("lock") => vec![(enter, "Lock")],
+            Item::Provider(Target::Plugin(_, _, plugins::Action::Copy { .. })) => vec![(enter, "Copy")],
             Item::Provider(Target::Plugin(..)) => vec![(enter, "Open")],
             Item::System(_) | Item::Provider(_) => vec![(enter, "Run")],
             Item::Password(p) => p.hints(),
