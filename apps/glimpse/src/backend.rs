@@ -105,6 +105,7 @@ impl Row {
             Item::Provider(Target::Plugin(..)) => (4, "Plugins"),
             // Typed as a command, it comes first; matched by the app's name or a word, after files.
             Item::Command(c) if c.explicit => (0, "Commands"),
+            Item::Provider(Target::FillQuery(_)) => (0, "Commands"),
             Item::Ask(_) => (0, "Commands"),
             Item::Command(_) | Item::Provider(Target::Shared(_)) => (3, "Commands"),
             Item::System(_) | Item::Provider(_) => (3, "System"),
@@ -132,6 +133,7 @@ impl Row {
             },
             Item::Copy(_) => vec![(enter, "Copy")],
             Item::System("lock") => vec![(enter, "Lock")],
+            Item::Provider(Target::FillQuery(_)) => vec![(enter, "Use")],
             Item::Provider(Target::Plugin(_, _, plugins::Action::Copy { .. })) => vec![(enter, "Copy")],
             Item::Provider(Target::Plugin(..)) => vec![(enter, "Open")],
             Item::System(_) | Item::Provider(_) => vec![(enter, "Run")],
@@ -207,6 +209,7 @@ fn provider_row(c: providers::Candidate) -> Row {
         Target::Window(_) => ("window", "preferences-system-windows-symbolic".to_string()),
         Target::SecurityTool(_, Some(did)) => ("security", app_icon(did)),
         Target::SecurityTool(_, None) => ("security", "utilities-terminal-symbolic".to_string()),
+        Target::FillQuery(_) => ("help", "help-about-symbolic".to_string()),
         Target::Plugin(..) => ("plugin", "application-x-addon-symbolic".to_string()),
         Target::Shared(_) => ("action", "system-run-symbolic".to_string()),
     };
@@ -507,6 +510,9 @@ impl Engine {
             }
             rows.push(provider_row(candidate));
         }
+        if let Ok(hits) = providers::Provider::discover(&mut providers::Help, &ctx) {
+            rows.extend(hits.into_iter().map(provider_row));
+        }
         if let Ok(hits) = providers::Provider::discover(&mut self.files, &ctx) {
             merge(&mut rows, hits.into_iter().map(provider_row).collect());
         }
@@ -728,6 +734,7 @@ pub fn activate(p: &Paths, row: &Row, confirmed: bool, reveal: bool) -> Result<D
             }
             Ok(Done::Show(text.lines().collect::<Vec<_>>().join(" · ")))
         }
+        Item::Provider(Target::FillQuery(prefix)) => Ok(Done::Fill(prefix.clone())),
         Item::Provider(Target::Plugin(id, _, action)) => run_plugin_action(p, id, action, reveal),
         // Commands run with the backend's registry (`run_command`).
         Item::Provider(Target::System(_) | Target::File(_) | Target::Shared(_))
@@ -906,6 +913,7 @@ fn panel_actions(p: &Paths, row: &Row) -> Vec<(String, String)> {
         Item::Provider(Target::Service(_)) => items[0].0 = "View status".into(),
         Item::Provider(Target::Window(_)) => items[0].0 = "Focus window".into(),
         Item::Provider(Target::SecurityTool(_, _)) => items[0].0 = "Launch tool".into(),
+        Item::Provider(Target::FillQuery(_)) => items[0].0 = "Use command".into(),
         Item::System(_) | Item::Provider(Target::Omarchy(_) | Target::Shared(_) | Target::System(_)) => {
             items[0].0 = "Execute".into()
         }

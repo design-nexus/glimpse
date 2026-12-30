@@ -16,6 +16,7 @@ pub enum Target {
     Service(String),
     Window(String),
     SecurityTool(String, Option<String>),
+    FillQuery(String),
     Plugin(String, String, plugins::Action),
     /// An action a Nyx app offers through Nyx AI Core's shared registry.
     Shared(String),
@@ -359,6 +360,68 @@ impl Provider for SecurityTools {
     }
 }
 
+pub struct Help;
+impl Provider for Help {
+    fn id(&self) -> &str {
+        "help"
+    }
+    fn discover(&mut self, ctx: &SearchContext<'_>) -> Result<Vec<Candidate>> {
+        let q = ctx.query.trim();
+        let lower = q.to_ascii_lowercase();
+        let filter = if lower == "?" || lower == "help" {
+            ""
+        } else if let Some(rest) = lower.strip_prefix("? ") {
+            rest.trim()
+        } else if let Some(rest) = lower.strip_prefix("help ") {
+            rest.trim()
+        } else {
+            return Ok(vec![]);
+        };
+        const COMMANDS: &[(&str, &str, &str, &str)] = &[
+            ("sec ", "sec <tool>", "Launch curated security tools (CLI & GUI)", "security pentest tools"),
+            ("win ", "win [query]", "Switch to an open window", "window focus hyprland"),
+            ("cb ", "cb [query]", "Search clipboard history", "clipboard copy paste"),
+            ("pw ", "pw [query]", "Search saved passwords", "passwords vault"),
+            (
+                "revshell 10.10.14.1 4444",
+                "revshell [ip] [port]",
+                "Reverse shell one-liners (Bash, Python, nc, socat, PHP, PS)",
+                "rev payload shell",
+            ),
+            ("tty", "tty", "Interactive TTY shell upgrade commands", "pty stabilize payload"),
+            ("xfer 8000", "xfer [port]", "File transfer one-liners (HTTP, curl, wget, nc)", "transfer payload"),
+            ("sqli", "sqli", "Quick SQL injection test probes", "sql payload"),
+            ("xss", "xss", "Quick XSS test probes", "payload"),
+            ("b64 ", "b64 <text>", "Base64 encode", "codec encode"),
+            ("b64d ", "b64d <base64>", "Base64 decode", "codec decode"),
+            ("url ", "url <text>", "URL encode", "codec encode"),
+            ("urld ", "urld <encoded>", "URL decode", "codec decode"),
+            ("hex ", "hex <text>", "Hex encode", "codec encode"),
+            ("hexd ", "hexd <hex>", "Hex decode", "codec decode"),
+            ("jwt ", "jwt <token>", "Decode JWT header, payload & expiry", "codec token"),
+            ("hash ", "hash <text>", "Hash text (MD5, SHA-1, SHA-256, SHA-512, NTLM)", "codec digest"),
+            ("cidr ", "cidr <ip/prefix>", "CIDR subnet calculator", "codec network ip"),
+        ];
+        Ok(COMMANDS
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, title, subtitle, keywords))| {
+                filter.is_empty()
+                    || title.to_ascii_lowercase().contains(filter)
+                    || subtitle.to_ascii_lowercase().contains(filter)
+                    || keywords.to_ascii_lowercase().contains(filter)
+            })
+            .map(|(i, (prefix, title, subtitle, keywords))| Candidate {
+                id: format!("help:{i}"),
+                title: (*title).into(),
+                subtitle: (*subtitle).into(),
+                keywords: format!("? help {title} {subtitle} {keywords}"),
+                target: Target::FillQuery((*prefix).into()),
+            })
+            .collect())
+    }
+}
+
 pub fn actions(target: &Target) -> Vec<ContextAction> {
     let entries: &[(&str, &str)] = match target {
         Target::File(_) => &[("open", "Open"), ("reveal", "Reveal in Files"), ("copy-path", "Copy path")],
@@ -367,6 +430,7 @@ pub fn actions(target: &Target) -> Vec<ContextAction> {
         Target::Service(_) => &[("details", "View status")],
         Target::Window(_) => &[("focus", "Focus window")],
         Target::SecurityTool(_, _) => &[("launch", "Launch tool")],
+        Target::FillQuery(_) => &[("fill", "Use command")],
         Target::Plugin(_, _, _) => &[("open", "Open")],
         _ => &[],
     };
@@ -593,5 +657,24 @@ mod shared_tests {
             other => panic!("unexpected effect: {other:?}"),
         }
         assert!(resolve(&paths, &Target::SecurityTool("bad/name".into(), None), "launch").is_err());
+    }
+
+    #[test]
+    fn help_lists_and_filters_commands() {
+        let paths = Paths::discover();
+        let config = Config::default();
+        let never = || false;
+        let all_q = Help.discover(&SearchContext { paths: &paths, config: &config, query: "?", cancelled: &never }).unwrap();
+        assert_eq!(all_q.len(), 18);
+        let all_help =
+            Help.discover(&SearchContext { paths: &paths, config: &config, query: "help", cancelled: &never }).unwrap();
+        assert_eq!(all_help.len(), 18);
+        let filtered =
+            Help.discover(&SearchContext { paths: &paths, config: &config, query: "? cidr", cancelled: &never }).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].title, "cidr <ip/prefix>");
+        let none =
+            Help.discover(&SearchContext { paths: &paths, config: &config, query: "firefox", cancelled: &never }).unwrap();
+        assert!(none.is_empty());
     }
 }

@@ -63,6 +63,7 @@ impl ResultRow {
             Action::Copy(_) => (2, "Utilities"),
             Action::Command(providers::Target::Window(_)) => (0, "Windows"),
             Action::Command(providers::Target::SecurityTool(_, _)) => (0, "Security Tools"),
+            Action::Command(providers::Target::FillQuery(_)) => (0, "Commands"),
             Action::System(_) | Action::Command(_) => (3, "System"),
             Action::Plugin(_, _, _) => (4, "Plugins"),
             Action::Password(_) => (0, "Passwords"),
@@ -79,6 +80,7 @@ impl ResultRow {
             Action::Command(providers::Target::Service(id)) => format!("service:{id}"),
             Action::Command(providers::Target::Window(addr)) => format!("win:{addr}"),
             Action::Command(providers::Target::SecurityTool(name, _)) => format!("sec:{name}"),
+            Action::Command(providers::Target::FillQuery(prefix)) => format!("help:{prefix}"),
             Action::Command(providers::Target::Shared(id)) => format!("action:{id}"),
             Action::Command(_) => String::new(),
             Action::Plugin(id, hit, _) => format!("plugin:{id}:{hit}"),
@@ -558,6 +560,12 @@ pub fn present(app: &gtk::Application, toggle: bool, query: Option<&str>) {
             }
             // Applications paint before a large filename catalogue or content lookup finishes.
             let _ = tx.send(Reply { generation: request_generation, rows: found.clone(), append: false, status: String::new() });
+            if let Ok(hits) = providers::Provider::discover(
+                &mut providers::Help,
+                &providers::SearchContext { paths: &p, config: &c, query: q, cancelled: &cancelled },
+            ) {
+                found.extend(hits.into_iter().map(provider_row));
+            }
             if let Ok(hits) = providers::Provider::discover(
                 &mut files,
                 &providers::SearchContext { paths: &p, config: &c, query: q, cancelled: &cancelled },
@@ -1416,6 +1424,9 @@ fn action_icon(action: &Action) -> gio::Icon {
         Action::Command(providers::Target::Window(_)) => {
             Some(gio::ThemedIcon::new("preferences-system-windows-symbolic").upcast())
         }
+        Action::Command(providers::Target::FillQuery(_)) => {
+            Some(gio::ThemedIcon::new("help-about-symbolic").upcast())
+        }
         _ => None,
     };
     icon.unwrap_or_else(|| gio::ThemedIcon::new(symbolic_icon(action)).upcast())
@@ -1456,6 +1467,7 @@ fn set_hints(hints: &gtk::Box, action: Option<&Action>) {
         Some(Action::App(_)) => vec![(enter, "Launch")],
         Some(Action::Copy(_)) => vec![(enter, "Copy")],
         Some(Action::System("lock")) => vec![(enter, "Lock")],
+        Some(Action::Command(providers::Target::FillQuery(_))) => vec![(enter, "Use")],
         Some(Action::System(_)) | Some(Action::Command(_)) => vec![(enter, "Run")],
         Some(Action::Plugin(_, _, plugins::Action::Copy { .. })) => vec![(enter, "Copy")],
         Some(Action::Plugin(..)) => vec![(enter, "Open")],
@@ -1628,6 +1640,16 @@ fn activate(
     armed: &Rc<RefCell<Option<String>>>,
     reveal: bool,
 ) {
+    if let Action::Command(providers::Target::FillQuery(prefix)) = &result.action {
+        SEARCH.with(|s| {
+            if let Some(entry) = s.borrow().as_ref() {
+                entry.set_text(prefix);
+                entry.set_position(-1);
+                entry.grab_focus();
+            }
+        });
+        return;
+    }
     if let Action::Command(providers::Target::Shared(id)) = &result.action {
         dispatch_shared(id.clone(), result.clone(), window.clone(), status.clone(), armed.clone());
         return;
