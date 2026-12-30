@@ -203,6 +203,8 @@ fn provider_row(c: providers::Candidate) -> Row {
         Target::System(_) => ("system", "system-shutdown-symbolic".to_string()),
         Target::Omarchy(_) => ("command", "system-run-symbolic".to_string()),
         Target::Service(_) => ("service", "system-run-symbolic".to_string()),
+        Target::Window(_) => ("window", "preferences-system-windows-symbolic".to_string()),
+        Target::SecurityTool(_) => ("security", "security-high-symbolic".to_string()),
         Target::Plugin(..) => ("plugin", "application-x-addon-symbolic".to_string()),
         Target::Shared(_) => ("action", "system-run-symbolic".to_string()),
     };
@@ -441,6 +443,8 @@ impl Engine {
         let mut slow = providers::Registry::default();
         let _ = slow.register(crate::omarchy::Omarchy::default());
         let _ = slow.register(providers::DesktopServices);
+        let _ = slow.register(providers::Windows);
+        let _ = slow.register(providers::SecurityTools);
         let _ = slow.register(commands::Fuzzy(commands.clone()));
         Engine {
             paths,
@@ -692,6 +696,22 @@ pub fn activate(p: &Paths, row: &Row, confirmed: bool, reveal: bool) -> Result<D
             Command::new(&argv[0]).args(&argv[1..]).spawn()?;
             Ok(Done::Closed)
         }
+        Item::Provider(Target::Window(addr)) => {
+            let providers::Effect::Command(argv, _) = providers::resolve(p, &Target::Window(addr.clone()), "focus")?
+            else {
+                bail!("Unsupported command");
+            };
+            Command::new(&argv[0]).args(&argv[1..]).spawn()?;
+            Ok(Done::Closed)
+        }
+        Item::Provider(Target::SecurityTool(name)) => {
+            let providers::Effect::Command(argv, _) = providers::resolve(p, &Target::SecurityTool(name.clone()), "launch")?
+            else {
+                bail!("Unsupported command");
+            };
+            Command::new(&argv[0]).args(&argv[1..]).spawn()?;
+            Ok(Done::Closed)
+        }
         Item::Provider(Target::Service(unit)) => {
             if !unit.ends_with(".service") || !unit.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@:".contains(&b)) {
                 bail!("Invalid service");
@@ -881,6 +901,8 @@ fn panel_actions(p: &Paths, row: &Row) -> Vec<(String, String)> {
             }
         }
         Item::Provider(Target::Service(_)) => items[0].0 = "View status".into(),
+        Item::Provider(Target::Window(_)) => items[0].0 = "Focus window".into(),
+        Item::Provider(Target::SecurityTool(_)) => items[0].0 = "Launch tool".into(),
         Item::System(_) | Item::Provider(Target::Omarchy(_) | Target::Shared(_) | Target::System(_)) => {
             items[0].0 = "Execute".into()
         }

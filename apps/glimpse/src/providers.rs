@@ -14,6 +14,8 @@ pub enum Target {
     System(String),
     Omarchy(String),
     Service(String),
+    Window(String),
+    SecurityTool(String),
     Plugin(String, String, plugins::Action),
     /// An action a Nyx app offers through Nyx AI Core's shared registry.
     Shared(String),
@@ -220,12 +222,134 @@ pub enum Effect {
     Command(Vec<String>, bool),
     Plugin(plugins::Action),
 }
+
+fn valid_window_addr(addr: &str) -> bool {
+    addr.starts_with("0x") && addr.len() > 2 && addr[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_sec_tool_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+/// Lists open Hyprland windows when the query is `win` or `win <filter>`.
+pub struct Windows;
+impl Provider for Windows {
+    fn id(&self) -> &str {
+        "windows"
+    }
+    fn discover(&mut self, ctx: &SearchContext<'_>) -> Result<Vec<Candidate>> {
+        let q = ctx.query.trim();
+        let lower = q.to_ascii_lowercase();
+        if lower != "win" && !lower.starts_with("win ") {
+            return Ok(vec![]);
+        }
+        let mut cmd = std::process::Command::new("hyprctl");
+        cmd.args(["clients", "-j"]);
+        let output = crate::process::capture_cancel(cmd, vec![], std::time::Duration::from_secs(2), 1024 * 1024, ctx.cancelled)?;
+        let clients: serde_json::Value = serde_json::from_slice(&output)?;
+        let Some(arr) = clients.as_array() else {
+            return Ok(vec![]);
+        };
+        Ok(arr
+            .iter()
+            .filter_map(|c| {
+                if c.get("mapped").and_then(|v| v.as_bool()) == Some(false)
+                    || c.get("hidden").and_then(|v| v.as_bool()) == Some(true)
+                {
+                    return None;
+                }
+                let addr = c.get("address").and_then(|v| v.as_str())?;
+                if !valid_window_addr(addr) {
+                    return None;
+                }
+                let class = c.get("class").and_then(|v| v.as_str()).unwrap_or("");
+                let raw_title = c.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let title = if raw_title.is_empty() { class } else { raw_title };
+                if title.is_empty() {
+                    return None;
+                }
+                let ws = c
+                    .get("workspace")
+                    .and_then(|w| {
+                        w.get("name")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .or_else(|| w.get("id").and_then(|v| v.as_i64()).map(|n| n.to_string()))
+                    })
+                    .unwrap_or_default();
+                Some(Candidate {
+                    id: format!("win:{addr}"),
+                    title: title.to_string(),
+                    subtitle: if ws.is_empty() { class.to_string() } else { format!("{class} · Workspace {ws}") },
+                    keywords: format!("win {class} {title} ws{ws}"),
+                    target: Target::Window(addr.to_string()),
+                })
+            })
+            .collect())
+    }
+}
+
+/// Lists curated NyxOS security tools from `/var/lib/nyx/security-tools.json` when querying `sec` or `sec <filter>`.
+pub struct SecurityTools;
+impl Provider for SecurityTools {
+    fn id(&self) -> &str {
+        "security-tools"
+    }
+    fn discover(&mut self, ctx: &SearchContext<'_>) -> Result<Vec<Candidate>> {
+        let q = ctx.query.trim();
+        let lower = q.to_ascii_lowercase();
+        if lower != "sec" && !lower.starts_with("sec ") {
+            return Ok(vec![]);
+        }
+        let Ok(raw) = std::fs::read_to_string("/var/lib/nyx/security-tools.json") else {
+            return Ok(vec![]);
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Ok(vec![]);
+        };
+        let Some(tools) = parsed.get("tools").and_then(|v| v.as_array()) else {
+            return Ok(vec![]);
+        };
+        Ok(tools
+            .iter()
+            .filter_map(|t| {
+                let name = t.get("name").and_then(|v| v.as_str())?;
+                if !valid_sec_tool_name(name) {
+                    return None;
+                }
+                let cats = t
+                    .get("categories")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|c| c.as_str()).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                let ltype = t.get("launch_type").and_then(|v| v.as_str()).unwrap_or("cli").to_ascii_uppercase();
+                let desc = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                let subtitle = if cats.is_empty() {
+                    format!("[{ltype}] {desc}")
+                } else {
+                    format!("[{ltype}] {cats} — {desc}")
+                };
+                Some(Candidate {
+                    id: format!("sec:{name}"),
+                    title: name.to_string(),
+                    subtitle,
+                    keywords: format!("sec {name} {cats} {desc}"),
+                    target: Target::SecurityTool(name.to_string()),
+                })
+            })
+            .collect())
+    }
+}
+
 pub fn actions(target: &Target) -> Vec<ContextAction> {
     let entries: &[(&str, &str)] = match target {
         Target::File(_) => &[("open", "Open"), ("reveal", "Reveal in Files"), ("copy-path", "Copy path")],
         Target::App(_) => &[("open", "Open")],
         Target::Omarchy(_) => &[("execute", "Execute"), ("details", "View details")],
         Target::Service(_) => &[("details", "View status")],
+        Target::Window(_) => &[("focus", "Focus window")],
+        Target::SecurityTool(_) => &[("launch", "Launch tool")],
         Target::Plugin(_, _, _) => &[("open", "Open")],
         _ => &[],
     };
@@ -263,6 +387,21 @@ pub fn resolve(paths: &Paths, target: &Target, action: &str) -> Result<Effect> {
                 Some(args) => Effect::Command(args, entry.confirm),
                 None => Effect::Command(vec!["omarchy".into(), "menu".into(), "summon".into(), entry.menu], false),
             })
+        }
+        Target::Window(addr) if action == "focus" || action == "execute" => {
+            if !valid_window_addr(addr) {
+                bail!("Invalid window address");
+            }
+            Ok(Effect::Command(
+                vec!["hyprctl".into(), "dispatch".into(), "focuswindow".into(), format!("address:{addr}")],
+                false,
+            ))
+        }
+        Target::SecurityTool(name) if action == "launch" || action == "execute" => {
+            if !valid_sec_tool_name(name) {
+                bail!("Invalid security tool name");
+            }
+            Ok(Effect::Command(vec!["/usr/local/lib/nyx/nyx-sec-launch".into(), name.clone()], false))
         }
         Target::Plugin(id, result_id, _) if action.starts_with("context:") => {
             Ok(Effect::Plugin(plugins::contextual_activate(paths, id, result_id, &action[8..])?))
@@ -410,5 +549,32 @@ mod shared_tests {
         );
         assert_eq!(summary(&serde_json::json!({"text": "Paused at\n12:04"})), "Paused at 12:04");
         assert_eq!(summary(&serde_json::Value::Null), "");
+    }
+
+    #[test]
+    fn window_and_security_tool_validation_and_resolve() {
+        let paths = Paths::discover();
+        assert!(valid_window_addr("0x55a1b2c3"));
+        assert!(!valid_window_addr("55a1b2c3"));
+        assert!(!valid_window_addr("0x;rm -rf /"));
+        match resolve(&paths, &Target::Window("0x55a1b2c3".into()), "focus").unwrap() {
+            Effect::Command(argv, false) => {
+                assert_eq!(argv, vec!["hyprctl", "dispatch", "focuswindow", "address:0x55a1b2c3"]);
+            }
+            other => panic!("unexpected effect: {other:?}"),
+        }
+        assert!(resolve(&paths, &Target::Window("bad".into()), "focus").is_err());
+
+        assert!(valid_sec_tool_name("caido-desktop"));
+        assert!(valid_sec_tool_name("nmap"));
+        assert!(!valid_sec_tool_name(""));
+        assert!(!valid_sec_tool_name("nmap;id"));
+        match resolve(&paths, &Target::SecurityTool("nuclei".into()), "launch").unwrap() {
+            Effect::Command(argv, false) => {
+                assert_eq!(argv, vec!["/usr/local/lib/nyx/nyx-sec-launch", "nuclei"]);
+            }
+            other => panic!("unexpected effect: {other:?}"),
+        }
+        assert!(resolve(&paths, &Target::SecurityTool("bad/name".into()), "launch").is_err());
     }
 }

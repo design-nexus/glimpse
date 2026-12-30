@@ -61,6 +61,8 @@ impl ResultRow {
             Action::File(_, ref hit) if hit["related"] == true => (RELATED, "Related"),
             Action::File(_, _) => (1, "Files"),
             Action::Copy(_) => (2, "Utilities"),
+            Action::Command(providers::Target::Window(_)) => (0, "Windows"),
+            Action::Command(providers::Target::SecurityTool(_)) => (0, "Security Tools"),
             Action::System(_) | Action::Command(_) => (3, "System"),
             Action::Plugin(_, _, _) => (4, "Plugins"),
             Action::Password(_) => (0, "Passwords"),
@@ -75,6 +77,8 @@ impl ResultRow {
             Action::System(cmd) => format!("system:{cmd}"),
             Action::Command(providers::Target::Omarchy(id)) => omarchy::result_id(id),
             Action::Command(providers::Target::Service(id)) => format!("service:{id}"),
+            Action::Command(providers::Target::Window(addr)) => format!("win:{addr}"),
+            Action::Command(providers::Target::SecurityTool(name)) => format!("sec:{name}"),
             Action::Command(providers::Target::Shared(id)) => format!("action:{id}"),
             Action::Command(_) => String::new(),
             Action::Plugin(id, hit, _) => format!("plugin:{id}:{hit}"),
@@ -399,6 +403,8 @@ pub fn present(app: &gtk::Application, toggle: bool, query: Option<&str>) {
         let mut extra = providers::Registry::default();
         let _ = extra.register(omarchy::Omarchy::default());
         let _ = extra.register(providers::DesktopServices);
+        let _ = extra.register(providers::Windows);
+        let _ = extra.register(providers::SecurityTools);
         let _ = extra.register(providers::SharedActions::default());
         let mut session: Option<semantic::Session> = None;
         loop {
@@ -2438,6 +2444,22 @@ fn dispatch_command(
                 providers::Target::Omarchy(id) => {
                     let providers::Effect::Command(argv, confirm) =
                         providers::resolve(&Paths::discover(), &providers::Target::Omarchy(id), "execute")?
+                    else {
+                        unreachable!()
+                    };
+                    Ok((argv, confirm, String::new()))
+                }
+                providers::Target::Window(addr) => {
+                    let providers::Effect::Command(argv, confirm) =
+                        providers::resolve(&Paths::discover(), &providers::Target::Window(addr), "focus")?
+                    else {
+                        unreachable!()
+                    };
+                    Ok((argv, confirm, String::new()))
+                }
+                providers::Target::SecurityTool(name) => {
+                    let providers::Effect::Command(argv, confirm) =
+                        providers::resolve(&Paths::discover(), &providers::Target::SecurityTool(name), "launch")?
                     else {
                         unreachable!()
                     };
