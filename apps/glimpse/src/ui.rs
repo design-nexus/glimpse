@@ -2513,14 +2513,17 @@ fn dispatch_command(
                     *armed.borrow_mut() = Some(identity.clone());
                     status.set_text("Press Enter again to confirm");
                 } else {
+                    window.set_visible(false);
                     let launched = Command::new(&argv[0]).args(&argv[1..]).spawn();
                     match launched {
                         Ok(_) => {
                             *armed.borrow_mut() = None;
                             record_selection(&result);
-                            window.set_visible(false);
                         }
-                        Err(e) => status.set_text(&e.to_string()),
+                        Err(e) => {
+                            window.set_visible(true);
+                            status.set_text(&e.to_string());
+                        }
                     }
                 }
             }

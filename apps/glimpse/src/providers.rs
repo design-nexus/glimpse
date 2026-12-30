@@ -393,7 +393,7 @@ pub fn resolve(paths: &Paths, target: &Target, action: &str) -> Result<Effect> {
                 bail!("Invalid window address");
             }
             Ok(Effect::Command(
-                vec!["hyprctl".into(), "dispatch".into(), "focuswindow".into(), format!("address:{addr}")],
+                vec!["hyprctl".into(), "dispatch".into(), format!("hl.dsp.focus({{ window = \"address:{addr}\" }})")],
                 false,
             ))
         }
@@ -559,7 +559,7 @@ mod shared_tests {
         assert!(!valid_window_addr("0x;rm -rf /"));
         match resolve(&paths, &Target::Window("0x55a1b2c3".into()), "focus").unwrap() {
             Effect::Command(argv, false) => {
-                assert_eq!(argv, vec!["hyprctl", "dispatch", "focuswindow", "address:0x55a1b2c3"]);
+                assert_eq!(argv, vec!["hyprctl", "dispatch", "hl.dsp.focus({ window = \"address:0x55a1b2c3\" })"]);
             }
             other => panic!("unexpected effect: {other:?}"),
         }
