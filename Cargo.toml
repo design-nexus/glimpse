@@ -8,7 +8,7 @@ exclude = ["apps/glimpse/examples/rust-plugin"]
 edition = "2024"
 license = "MIT"
 authors = ["Ken Smith"]
-repository = "https://github.com/design-nexus/nyx-glimpse"
+repository = "https://github.com/design-nexus/glimpse"
 
 [profile.release]
 lto = "thin"

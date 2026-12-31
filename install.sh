@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Install Nyx apps.
 #
-#   curl -fsSL https://raw.githubusercontent.com/design-nexus/nyx/main/install.sh | bash -s -- music pdf
-#   curl -fsSL https://raw.githubusercontent.com/design-nexus/nyx/main/install.sh | bash -s -- all
+#   curl -fsSL https://raw.githubusercontent.com/design-nexus/glimpse/main/install.sh | bash
 #
 # Apps: settings contacts tasks torrents pdf notepad music media-player theater chat fonts archive office photos glimpse store git passwords weather news capture pulse
 # Options:
@@ -11,7 +10,7 @@
 #   --list     list the apps and exit
 set -euo pipefail
 
-REPO="design-nexus/nyx-glimpse"
+REPO="design-nexus/glimpse"
 asroot() { if [[ -t 0 ]]; then sudo "$@"; else pkexec "$@"; fi; }
 ALL=(glimpse)
 (($#)) || set -- glimpse

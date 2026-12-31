@@ -1,6 +1,6 @@
 [Unit]
 Description=Glimpse search for its Quickshell interface
-Documentation=https://github.com/design-nexus/nyx-glimpse
+Documentation=https://github.com/design-nexus/glimpse
 After=graphical-session.target
 PartOf=graphical-session.target
 # Launching apps and files needs the session's display.
