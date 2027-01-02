@@ -5,18 +5,19 @@ pub use nyx_glimpse::clips::*;
 
 /// Acts on a row. Pasting hides Glimpse first so the paste reaches the window under it.
 pub fn activate(cb: &Cb, how: How, window: &gtk::ApplicationWindow, status: &gtk::Label) {
-    let Cb::Entry { id, pinned, .. } = cb.clone() else {
-        if *cb == Cb::Unavailable {
-            status.set_text("Install Clipboard with: nyx install clipboard");
+    let cb = cb.clone();
+    if !matches!(cb, Cb::Entry { .. }) {
+        if cb == Cb::Unavailable {
+            status.set_text("No clipboard service found (Omarchy Clipboard or Nyx Clipboard)");
         }
         return;
-    };
+    }
     if hides_first(how) {
         window.set_visible(false);
     }
     let (window, status) = (window.clone(), status.clone());
     glib::spawn_future_local(async move {
-        match perform(id, pinned, how).await {
+        match perform(&cb, how).await {
             Ok(m) => {
                 if matches!(how, How::Pin | How::Delete) {
                     status.set_text(m);

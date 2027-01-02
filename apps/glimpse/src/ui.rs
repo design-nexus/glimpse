@@ -2821,20 +2821,23 @@ impl ActionPanel {
             }
             Action::Clipboard(c) => {
                 items.clear();
-                if let cb::Cb::Entry { kind, pinned, .. } = c {
+                if let cb::Cb::Entry { kind, pinned, source, .. } = c {
+                    let is_nyx = matches!(source, cb::Source::Nyx);
                     items.push(PanelItem { title: "Paste".into(), verb: PanelVerb::Clipboard(cb::How::Paste) });
-                    if kind != "image" {
+                    if is_nyx && kind != "image" {
                         items.push(PanelItem {
                             title: "Paste as plain text".into(),
                             verb: PanelVerb::Clipboard(cb::How::PastePlain),
                         });
                     }
                     items.push(PanelItem { title: "Copy".into(), verb: PanelVerb::Clipboard(cb::How::Copy) });
-                    let pin = if *pinned { "Unpin" } else { "Pin" };
-                    items.push(PanelItem { title: pin.into(), verb: PanelVerb::Clipboard(cb::How::Pin) });
-                    items.push(PanelItem { title: "Delete".into(), verb: PanelVerb::Clipboard(cb::How::Delete) });
-                    items
-                        .push(PanelItem { title: "More actions in Clipboard".into(), verb: PanelVerb::Clipboard(cb::How::Open) });
+                    if is_nyx {
+                        let pin = if *pinned { "Unpin" } else { "Pin" };
+                        items.push(PanelItem { title: pin.into(), verb: PanelVerb::Clipboard(cb::How::Pin) });
+                        items.push(PanelItem { title: "Delete".into(), verb: PanelVerb::Clipboard(cb::How::Delete) });
+                    }
+                    let open_label = if is_nyx { "More actions in Clipboard" } else { "Open Clipboard" };
+                    items.push(PanelItem { title: open_label.into(), verb: PanelVerb::Clipboard(cb::How::Open) });
                 }
             }
             Action::Command(providers::Target::Service(_)) => {

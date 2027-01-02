@@ -931,15 +931,19 @@ fn panel_actions(p: &Paths, row: &Row) -> Vec<(String, String)> {
         }
         Item::Clipboard(cb) => {
             items.clear();
-            if let clips::Cb::Entry { kind, pinned, .. } = cb {
+            if let clips::Cb::Entry { kind, pinned, source, .. } = cb {
+                let is_nyx = matches!(source, clips::Source::Nyx);
                 items.push(("Paste".into(), "cb:paste".into()));
-                if kind != "image" {
+                if is_nyx && kind != "image" {
                     items.push(("Paste as plain text".into(), "cb:plain".into()));
                 }
                 items.push(("Copy".into(), "cb:copy".into()));
-                items.push((if *pinned { "Unpin" } else { "Pin" }.into(), "cb:pin".into()));
-                items.push(("Delete".into(), "cb:delete".into()));
-                items.push(("More actions in Clipboard".into(), "cb:open".into()));
+                if is_nyx {
+                    items.push((if *pinned { "Unpin" } else { "Pin" }.into(), "cb:pin".into()));
+                    items.push(("Delete".into(), "cb:delete".into()));
+                }
+                let open_label = if is_nyx { "More actions in Clipboard" } else { "Open Clipboard" };
+                items.push((open_label.into(), "cb:open".into()));
             }
         }
         Item::Provider(Target::Service(_)) => items[0].0 = "View status".into(),
@@ -1435,12 +1439,12 @@ fn run(shared: &Arc<Shared>, row: &Row, query: &str, how: &str, confirmed: bool)
         }
         Item::Clipboard(cb) => {
             use clips::How;
-            let clips::Cb::Entry { id, pinned, .. } = cb else {
+            if !matches!(cb, clips::Cb::Entry { .. }) {
                 if *cb == clips::Cb::Unavailable {
-                    bail!("Install Clipboard with: nyx install clipboard");
+                    bail!("No clipboard service found (Omarchy Clipboard or Nyx Clipboard)");
                 }
                 return Ok(Done::Show(String::new()));
-            };
+            }
             let how = match how {
                 "reveal" | "cb:plain" => How::PastePlain,
                 "alt" | "copy" | "cb:copy" => How::Copy,
@@ -1455,7 +1459,7 @@ fn run(shared: &Arc<Shared>, row: &Row, query: &str, how: &str, confirmed: bool)
                 // The paste goes to the window under the panel once it's gone.
                 std::thread::sleep(Duration::from_millis(120));
             }
-            match block_on(clips::perform(*id, *pinned, how)) {
+            match block_on(clips::perform(cb, how)) {
                 Ok(said) if matches!(how, How::Pin | How::Delete) => Ok(Done::Refresh(said.into())),
                 Ok(_) => Ok(Done::Closed),
                 Err(e) => {
